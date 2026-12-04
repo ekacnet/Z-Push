@@ -1,0 +1,16 @@
+FROM ubuntu:26.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    apache2 ca-certificates openssl curl libapache2-mod-php8.5 php8.5-cli php8.5-curl \
+    php8.5-mbstring php8.5-xml php8.5-intl php8.5-ldap php8.5-soap php8.5-sqlite3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY src/ /opt/z-push/
+COPY staging/activesync.conf /etc/apache2/conf-available/zpush-test.conf
+RUN install -d -o www-data -g www-data -m 0750 /var/lib/z-push /var/log/z-push \
+    && sed -i "s/define('BACKEND_PROVIDER', '');/define('BACKEND_PROVIDER', 'BackendIMAP');/" /opt/z-push/config.php \
+    && sed -i "s/define('TIMEZONE', '');/define('TIMEZONE', 'UTC');/" /opt/z-push/config.php \
+    && a2enmod ssl \
+    && a2enconf zpush-test && a2dissite 000-default \
+    && install -d -m 0755 /run/apache2 \
+    && php -r 'if (extension_loaded("imap")) exit(1); require "/opt/z-push/backend/imap/php-imap2/php-imap2.php"; exit(function_exists("imap_open") ? 0 : 1);'
+EXPOSE 443
+CMD ["/usr/sbin/apache2ctl","-D","FOREGROUND"]

@@ -1,0 +1,6 @@
+**
+!src/
+!src/**
+!staging/
+!staging/Dockerfile
+!staging/activesync.conf
