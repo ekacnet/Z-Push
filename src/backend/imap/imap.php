@@ -2153,6 +2153,7 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
         ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMailboxSearchResults()"));
 
         $recursive = false;
+        $searchedFolder = null;
 
         // Open the folder to search
         $search = true;
@@ -2161,7 +2162,7 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
             Zlog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMailboxSearchResults(): Do FIND"));
             $searchRange = explode('-', $cpo->GetFindRange());
 
-            $filter = $this->getFindRestriction($cpo);
+            $filter = $this->getFindRestriction($cpo, $searchedFolder);
             $searchFolderId = $cpo->GetFindFolderId();
             $range = $cpo->GetFindRange();
 
@@ -2172,7 +2173,7 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
         }
         else {
             Zlog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMailboxSearchResults(): Do SEARCH"));
-            $filter = $this->getSearchRestriction($cpo);
+            $filter = $this->getSearchRestriction($cpo, $searchedFolder);
             $searchRange = explode('-', $cpo->GetSearchRange());
             $searchFolderId = $cpo->GetSearchFolderid();
             $range = $cpo->GetSearchRange();
@@ -2184,7 +2185,11 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
         }
 
         if (empty($searchFolderId)) {
-            $searchFolderId = $this->getFolderIdFromImapId($this->create_name_folder(IMAP_FOLDER_INBOX), false);
+            $folder = $searchedFolder ?? IMAP_FOLDER_INBOX;
+            $searchFolderId = $this->getFolderIdFromImapId($this->create_name_folder($folder), false);
+            if ($searchedFolder !== null) {
+                $recursive = false;
+            }
         }
 
         // Convert searchFolderId to IMAP id
@@ -2304,8 +2309,17 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
      * @param ContentParameter $cpo
      * @return string
      */
-    private function getSearchRestriction($cpo) {
-        $searchText = $cpo->GetSearchFreeText();
+    // Extract a folder qualifier from the search text before constructing IMAP criteria.
+    private static function extractSearchFolder($text, &$folder) {
+        $folder = null;
+        return trim(preg_replace_callback('/(?:^|\s)folder:([^\s"\x00-\x1f]+)/i', function ($match) use (&$folder) {
+            $folder ??= $match[1];
+            return ' ';
+        }, (string) $text));
+    }
+
+    private function getSearchRestriction($cpo, &$searchedFolder = null, $findText = null) {
+        $searchText = $findText ?? self::extractSearchFolder($cpo->GetSearchFreeText(), $searchedFolder);
         $searchGreater = $cpo->GetSearchValueGreater() ? strftime("%Y-%m-%d", strtotime($cpo->GetSearchValueGreater())) : '';
         $searchLess = $cpo->GetSearchValueLess() ? strftime("%Y-%m-%d", strtotime($cpo->GetSearchValueLess())) : '';
 
@@ -2364,8 +2378,8 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
      *
      * @return array
      */
-    private function getFindRestriction($cpo) {
-        $findText = $cpo->GetFindFreeText();
+    private function getFindRestriction($cpo, &$searchedFolder = null) {
+        $findText = self::extractSearchFolder($cpo->GetFindFreeText(), $searchedFolder);
 
         $findFor = "";
         if (!(stripos($findText, ":") && (stripos($findText, "OR") || stripos($findText, "AND")))) {
@@ -2387,9 +2401,7 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
             $findFor = implode(" ", array_keys($words));
         }
         Zlog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->getFindRestriction(): extracted words: %s", $findFor));
-        $cpo->SetSearchFreeText($findFor);
-
-        return $this->getSearchRestriction($cpo);
+        return $this->getSearchRestriction($cpo, $searchedFolder, $findFor);
     }
 
 
