@@ -10,9 +10,9 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
-openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=localhost -addext 'subjectAltName=DNS:localhost' \
+openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=localhost -addext 'subjectAltName=DNS:localhost' -addext 'basicConstraints=critical,CA:FALSE' \
     -keyout "$tmp/key.pem" -out "$tmp/cert.pem" >/dev/null 2>&1
-sed "s/'IMAP_SERVER', 'localhost'/'IMAP_SERVER', 'fixture-imap'/" src/backend/imap/config.php > "$tmp/imap.php"
+sed -e "s/'IMAP_SERVER', 'localhost'/'IMAP_SERVER', 'fixture-imap'/" -e "s/'IMAP_FOLDER_CONFIGURED', false/'IMAP_FOLDER_CONFIGURED', true/" src/backend/imap/config.php > "$tmp/imap.php"
 docker network create "$id" >/dev/null
 docker run -d --name "$id-imap" --network "$id" --network-alias fixture-imap poseidon-dovecot-fixture:local >/dev/null
 docker run -d --platform linux/amd64 --name "$id-web" --network "$id" --publish 127.0.0.1::443 \
@@ -28,12 +28,12 @@ for i in {1..20}; do
 done
 if [[ "$status" != 401 ]]; then
     docker logs --tail 30 "$id-web"
-    docker exec "$id-web" sh -c 'tail -25 /var/log/apache2/error.log /var/log/z-push/z-push-error.log' || true
+    docker exec "$id-web" sh -c 'tail -n 25 /var/log/apache2/error.log /var/log/z-push/z-push-error.log' || true
     echo "Expected unauthenticated HTTP 401, got $status" >&2; exit 1
 fi
 status=$(curl -sS --cacert "$tmp/cert.pem" -D "$tmp/headers" -o /dev/null -w '%{http_code}' -X OPTIONS -u fixture:fixture-test-only "$url")
 if [[ "$status" != 200 ]]; then
-    docker exec "$id-web" sh -c 'tail -25 /var/log/apache2/error.log /var/log/z-push/z-push-error.log' || true
+    docker exec "$id-web" sh -c 'tail -n 25 /var/log/apache2/error.log /var/log/z-push/z-push-error.log' || true
     docker logs --tail 30 "$id-imap"
     echo "Expected authenticated HTTP 200, got $status" >&2; exit 1
 fi
