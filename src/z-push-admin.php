@@ -10,6 +10,7 @@
 * Created   :   14.05.2010
 *
 * Copyright 2007 - 2016 Zarafa Deutschland GmbH
+* Copyright 2024 Mat Wilson
 *
 * This program is free software: you can redistribute it and/or modify
 * it under the terms of the GNU Affero General Public License, version 3,
@@ -197,6 +198,10 @@ class ZPushAdminCLI {
         if (self::$errormessage)
             return;
 
+        /**
+         * @psalm-taint-escape html
+         * @psalm-taint-escape has_quotes
+         */
         $options = getopt("u:d:a:t:sn:o:f:g::h", array('user:', 'device:', 'action:', 'type:', 'days-old:', 'days-ago:', 'shared', 'foldername:', 'store', 'folderid:', 'flags::', 'devicedriven', 'help'));
 
         // get 'user'
@@ -696,7 +701,7 @@ class ZPushAdminCLI {
                 $usr, "\t",
                 $lastsync, "\t",
                 ($device->GetDeviceType() !== ASDevice::UNDEFINED ? $device->GetDeviceType() : "unknown"), "\t",
-                ($device->GetDeviceUserAgent()!== ASDevice::UNDEFINED ? $device->GetDeviceUserAgent() : "unknown"), "\t",
+                ($device->GetDeviceUserAgent()!== ASDevice::UNDEFINED ? self::removeControlChars($device->GetDeviceUserAgent()) : "unknown"), "\t",
                 $device->GetDeviceModel(), "\t",
                 $device->GetDeviceOS(), "\t",
                 ($device->GetASVersion() ? $device->GetASVersion() : "unknown"), "\t",
@@ -1351,7 +1356,7 @@ class ZPushAdminCLI {
         echo "-----------------------------------------------------\n";
         echo "DeviceId:\t\t$deviceId\n";
         echo "Device type:\t\t". ($device->GetDeviceType() !== ASDevice::UNDEFINED ? $device->GetDeviceType() : "unknown") ."\n";
-        echo "UserAgent:\t\t".($device->GetDeviceUserAgent()!== ASDevice::UNDEFINED ? $device->GetDeviceUserAgent() : "unknown") ."\n";
+        echo "UserAgent:\t\t".($device->GetDeviceUserAgent()!== ASDevice::UNDEFINED ? self::removeControlChars($device->GetDeviceUserAgent()) : "unknown") ."\n";
         // TODO implement $device->GetDeviceUserAgentHistory()
 
         if (!self::$shared) {
@@ -1491,7 +1496,7 @@ class ZPushAdminCLI {
                         if (strlen($d['name']) > 20) {
                             $d['name'] = substr($d['name'], 0, 18) . "..";
                         }
-                        printf("\tFolder: %s Sync: %s %s\n", str_pad($d['name'], 20), str_pad($d['status'], 13), $status);
+                        fwrite(STDOUT, sprintf("\tFolder: %s Sync: %s %s\n", str_pad($d['name'], 20), str_pad($d['status'], 13), $status));
                     }
                 }
             }
@@ -1665,5 +1670,20 @@ class ZPushAdminCLI {
             }
             printf("\n%s\n\n", $dashes);
         }
+    }
+
+    /**
+     * Removes control characters from a string, to be used before it is 
+     * printed to the terminal.
+     *
+     * @param string $string
+     *
+     * @psalm-taint-escape html
+     * @psalm-taint-escape has_quotes
+     *
+     * @return string
+     */
+    static private function removeControlChars($string) {
+        return preg_replace('/[\x00-\x1F\x7F]/', '', (string) $string);
     }
 }

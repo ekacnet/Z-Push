@@ -1,10 +1,29 @@
 <?php
-/*
- * SPDX-License-Identifier: AGPL-3.0-only
- * SPDX-FileCopyrightText: Copyright 2022 grommunio GmbH
- *
- * Provides the FIND command
- */
+/***********************************************
+* File      :   find.php
+* Project   :   Z-Push
+* Descr     :   Provides the FIND command
+*
+* Created   :   15.12.2022
+*
+* Copyright 2007 - 2016 Zarafa Deutschland GmbH
+* Copyright 2022 grommunio GmbH
+* Copyright 2023 - 2024 Mat Wilson
+*
+* This program is free software: you can redistribute it and/or modify
+* it under the terms of the GNU Affero General Public License, version 3,
+* as published by the Free Software Foundation.
+*
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+* GNU Affero General Public License for more details.
+*
+* You should have received a copy of the GNU Affero General Public License
+* along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*
+* Consult LICENSE file for details
+************************************************/
 
 class Find extends RequestProcessor {
     /**
@@ -12,6 +31,7 @@ class Find extends RequestProcessor {
      *
      * @param int $commandCode
      *
+     * @access public
      * @return bool
      */
     public function Handle($commandCode) {
@@ -175,8 +195,8 @@ class Find extends RequestProcessor {
             if ($searchtotal > 0) {
                 foreach ($rows as $u) {
                     // fetch the SyncObject for this result
-                    $message = self::$backend->Fetch(false, $u['longid'], $cpo);
-                    $mfolderid = self::$deviceManager->GetFolderIdForBackendId(bin2hex($message->ParentSourceKey));
+                    $message = self::$backend->Fetch($u['folderid'], $u['serverid'], $cpo);
+                    $mfolderid = self::$deviceManager->GetFolderIdForBackendId($u['folderid']);
 
                     self::$encoder->startTag(SYNC_FIND_RESULT);
                     self::$encoder->startTag(SYNC_FOLDERTYPE);
@@ -199,9 +219,14 @@ class Find extends RequestProcessor {
                 }
             }
 
-            self::$encoder->startTag(SYNC_FIND_RANGE);
-            self::$encoder->content("0-" . $searchtotal);
-            self::$encoder->endTag();
+            // Range describes the returned page, not the estimated total.
+            $returnedCount = isset($rows) && is_array($rows) ? count($rows) : 0;
+            if ($returnedCount > 0) {
+                $rangeStart = (int) explode("-", (string) ($searchrange ?? $cpo->GetFindRange()))[0];
+                self::$encoder->startTag(SYNC_FIND_RANGE);
+                self::$encoder->content($rangeStart . "-" . ($rangeStart + $returnedCount - 1));
+                self::$encoder->endTag();
+            }
             if (isset($searchtotal) && $searchtotal > 0) {
                 self::$encoder->startTag(SYNC_FIND_TOTAL);
                 self::$encoder->content($searchtotal); // $searchtotal);

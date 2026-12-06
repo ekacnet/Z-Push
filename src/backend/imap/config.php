@@ -7,6 +7,7 @@
 * Created   :   27.11.2012
 *
 * Copyright 2007 - 2016 Zarafa Deutschland GmbH
+* Copyright 2024 Mat Wilson
 *
 * This program is free software: you can redistribute it and/or modify
 * it under the terms of the GNU Affero General Public License, version 3,
@@ -40,6 +41,13 @@ define('IMAP_OPTIONS', '/notls/norsh');
 // Mark messages as read when moving to Trash.
 //      BE AWARE that you will lose the unread flag, but some mail clients do this so the Trash folder doesn't get boldened
 define('IMAP_AUTOSEEN_ON_DELETE', false);
+
+
+// Use IMAP IDLE (RFC 2177) in ChangesSink for near-instant push notifications.
+//      When false (default) the folders are polled every PING_INTERVAL seconds.
+//      When true, each Ping keeps one connection per synchronized folder open, which needs a working IPC provider.
+//      See https://github.com/Z-Hub/Z-Push/wiki/IMAP-IDLE
+define('IMAP_USE_IDLE', false);
 
 
 // IMPORTANT: BASIC IMAP FOLDERS [ask your mail admin]
@@ -108,6 +116,12 @@ define('IMAP_FOLDER_ARCHIVE', 'ARCHIVE');
 
 // forward messages inline (default true - inlined)
 define('IMAP_INLINE_FORWARD', true);
+
+// Send encrypted S/MIME messages to the device whole, instead of only their headers.
+//      When false (default), a device that asks for MIME gets only the headers of an encrypted S/MIME message, as before.
+//      iOS 12 and later need the whole message to decrypt it: with false, iOS Mail reports "This message is encrypted.
+//      Install a profile containing your encryption identity to decrypt this message" even with the profile installed.
+define('IMAP_SMIME_ENCRYPTED_FULL_MESSAGE', false);
 
 // list of folders we want to exclude from sync. Names, or part of it, separated by |
 // example: dovecot.sieve|archive|spam

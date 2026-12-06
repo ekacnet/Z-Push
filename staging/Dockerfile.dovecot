@@ -1,0 +1,7 @@
+FROM debian:bookworm-slim
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dovecot-imapd \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m -s /usr/sbin/nologin fixture \
+    && echo 'fixture:fixture-test-only' | chpasswd \
+    && printf '%s\n' 'ssl = no' 'disable_plaintext_auth = no' 'mail_location = maildir:~/Maildir' > /etc/dovecot/conf.d/99-fixture.conf
+CMD ["/usr/sbin/dovecot","-F"]
