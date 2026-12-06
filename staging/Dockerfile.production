@@ -1,0 +1,22 @@
+FROM ubuntu:26.04
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.revision=$VCS_REF
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    apache2 ca-certificates openssl curl libapache2-mod-php8.5 php8.5-cli php8.5-curl \
+    php8.5-mbstring php8.5-xml php8.5-intl php8.5-ldap php8.5-soap php8.5-sqlite3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY src/ /usr/local/z-push-dev/src/
+RUN a2enmod ssl proxy proxy_http rewrite && a2dissite 000-default \
+    && install -d /etc/z-push /run/apache2 \
+    && install -d -o www-data -g www-data -m 0750 /var/lib/z-push /var/log/z-push \
+    && cd /usr/local/z-push-dev/src \
+    && find . -type f \( -name config.php -o -name policies.ini \) -print | while IFS= read -r f; do \
+        dst=/etc/z-push/$(printf '%s' "${f#./}" | tr / _); mv "$f" "$dst"; ln -s "$dst" "$f"; \
+    done
+RUN php -l /usr/local/z-push-dev/src/backend/imap/imap.php \
+    && php -r 'if (extension_loaded("imap")) exit(1); require "/usr/local/z-push-dev/src/backend/imap/php-imap2/php-imap2.php"; exit(function_exists("imap_open") ? 0 : 1);'
+COPY staging/production-entrypoint.sh /usr/local/bin/production-entrypoint
+RUN chmod 0755 /usr/local/bin/production-entrypoint
+EXPOSE 80 443
+ENTRYPOINT ["/usr/local/bin/production-entrypoint"]
+CMD ["-DFOREGROUND"]
