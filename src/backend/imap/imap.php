@@ -2196,12 +2196,17 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
         $imapid = $this->getImapIdFromFolderId($searchFolderId);
 
         $items = array();
-        $listMessages = array();
+        $matches = array();
         $numMessages = 0;
-        ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMailboxSearchResults: Filter <%s>", $filter));
+        $rangestart = 0;
+        $rangeend = SEARCH_MAXRESULTS - 1;
+        if (isset($searchRange[0], $searchRange[1]) && ctype_digit((string)$searchRange[0]) && ctype_digit((string)$searchRange[1])) {
+            $rangestart = (int)$searchRange[0];
+            $rangeend = max($rangestart, (int)$searchRange[1]);
+        }
+        $limit = $rangeend + 1;
 
-        if ($recursive) { // Recursive search
-            ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMailboxSearchResults: Recursive search %s", $imapid));
+        if ($recursive) {
             $listFolders = @imap_list($this->mbox, $this->server, "*");
             if ($listFolders === false) {
                 ZLog::Write(LOGLEVEL_WARN, sprintf("BackendIMAP->GetMailboxSearchResults: Error recursive list %s", imap_last_error()));
@@ -2209,75 +2214,64 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
             else {
                 foreach ($listFolders as $subFolder) {
                     if (@imap_reopen($this->mbox, $subFolder)) {
-                        $imapSubFolder = str_replace($this->server, "", $subFolder);
-                        $subFolderId = $this->getFolderIdFromImapId($imapSubFolder);
-                        if ($subFolderId !== false) { // only search found folders
-                            $subList = @imap_search($this->mbox, $filter, SE_UID, IMAP_SEARCH_CHARSET);
-                            if ($subList !== false) {
-                                $numMessages += count($subList);
-                                ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMailboxSearchResults: SubSearch in %s : %s ocurrences", $imapSubFolder, count($subList)));
-                                $listMessages[] = array($subFolderId => $subList);
-                            }
+                        $folderId = $this->getFolderIdFromImapId(str_replace($this->server, "", $subFolder));
+                        if ($folderId !== false) {
+                            $folderMatches = $this->searchFolderNewestFirst($filter, $folderId, $limit, $numMessages, true);
+                            $matches = self::mergeNewestSearchMatches($matches, $folderMatches, $limit);
                         }
                     }
                 }
             }
         }
-        else { // Search in folder
-            if (@imap_reopen($this->mbox, $this->server . $imapid)) {
-                $subList = @imap_search($this->mbox, $filter, SE_UID, IMAP_SEARCH_CHARSET);
-                if ($subList !== false) {
-                    $numMessages += count($subList);
-                    ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMailboxSearchResults: Search in %s : %s ocurrences", $imapid, count($subList)));
-                    $listMessages[] = array($searchFolderId => $subList);
-                }
-            }
+        elseif (@imap_reopen($this->mbox, $this->server . $imapid)) {
+            $matches = $this->searchFolderNewestFirst($filter, $searchFolderId, $limit, $numMessages, false);
         }
 
-        if ($numMessages > 0) {
-            // range for the search results
-            $rangestart = 0;
-            $rangeend = SEARCH_MAXRESULTS - 1;
-
-            if (is_array($searchRange) && isset($searchRange[0]) && isset($searchRange[1])) {
-                $rangestart = $searchRange[0];
-                $rangeend = $searchRange[1];
-            }
-
-            $querycnt = $numMessages;
-            $querylimit = (($rangeend + 1) < $querycnt) ? ($rangeend + 1) : $querycnt + 1;
-            $items['range'] = $rangestart.'-'.($querylimit - 1);
-            $items['searchtotal'] = $querycnt;
-
-            ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMailboxSearchResults: %s entries found, returning %s", $items['searchtotal'], $items['range']));
-
-            $p = 0;
-            $pc = 0;
-            for ($i = $rangestart, $j = 0; $i <= $rangeend && $i < $querycnt; $i++, $j++) {
-                $keys = array_keys($listMessages[$p]);
-                $cntFolder = count($listMessages[$p][$keys[0]]);
-                if ($pc >= $cntFolder) {
-                    $p++;
-                    $pc = 0;
-                    $keys = array_keys($listMessages[$p]);
-                }
-                ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMailboxSearchResults: %s %s %s %s", $p, $pc, $keys[0], $listMessages[$p][$keys[0]][$pc]));
-                $foundFolderId = $keys[0];
-                $items[$j]['class'] = 'Email';
-                $items[$j]['longid'] = $prefix . $foundFolderId . ":" . $listMessages[$p][$foundFolderId][$pc];
-                $items[$j]['folderid'] = $prefix . $foundFolderId;
-                $items[$j]['serverid'] = $listMessages[$p][$foundFolderId][$pc];
-                $pc++;
-            }
+        $page = array_slice($matches, $rangestart, $rangeend - $rangestart + 1);
+        $items['range'] = $page ? $rangestart . '-' . ($rangestart + count($page) - 1) : $range;
+        $items['searchtotal'] = $numMessages;
+        foreach ($page as $j => $match) {
+            $items[$j]['class'] = 'Email';
+            $items[$j]['longid'] = $prefix . $match['folder'] . ':' . $match['uid'];
+            $items[$j]['folderid'] = $prefix . $match['folder'];
+            $items[$j]['serverid'] = $match['uid'];
         }
-        else {
-            $items['range'] = $range;
-            $items['searchtotal'] = 0;
-
-            ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMailboxSearchResults: No messages found!"));
-        }
+        ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMailboxSearchResults: %s entries found, returning %s", $numMessages, $items['range']));
 
         return $items;
+    }
+
+    /** Use server-side IMAP SORT by arrival date; only fetch metadata needed for cross-folder merging. */
+    private function searchFolderNewestFirst($filter, $folderId, $limit, &$total, $needDates) {
+        $uids = @imap_sort($this->mbox, SORTARRIVAL, true, SE_UID, $filter, IMAP_SEARCH_CHARSET);
+        // Some IMAP implementations return an empty array rather than false on unsupported SORT.
+        $sorted = !empty($uids);
+        if (!$sorted) {
+            $uids = @imap_search($this->mbox, $filter, SE_UID, IMAP_SEARCH_CHARSET) ?: array();
+        }
+        $total += count($uids);
+        if (!$uids) return array();
+        if ($sorted) $uids = array_slice($uids, 0, $limit);
+        if ($sorted && !$needDates) {
+            return array_map(static fn($uid) => array('folder' => $folderId, 'uid' => $uid, 'date' => 0), $uids);
+        }
+
+        $dates = array();
+        foreach (array_chunk($uids, 200) as $chunk) {
+            foreach (@imap_fetch_overview($this->mbox, implode(',', $chunk), FT_UID) ?: array() as $overview) {
+                $dates[$overview->uid] = (int)($overview->udate ?? 0);
+            }
+        }
+        $matches = array_map(static fn($uid) => array('folder' => $folderId, 'uid' => $uid, 'date' => $dates[$uid] ?? 0), $uids);
+        return self::mergeNewestSearchMatches(array(), $matches, $limit);
+    }
+
+    private static function mergeNewestSearchMatches($left, $right, $limit) {
+        $matches = array_merge($left, $right);
+        usort($matches, static function ($a, $b) {
+            return ($b['date'] <=> $a['date']) ?: strcmp((string)$a['folder'], (string)$b['folder']) ?: ((int)$b['uid'] <=> (int)$a['uid']);
+        });
+        return array_slice($matches, 0, $limit);
     }
 
     /**
