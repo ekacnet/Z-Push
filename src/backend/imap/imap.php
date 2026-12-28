@@ -568,18 +568,7 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
             throw new StatusException(sprintf("BackendIMAP->GetAttachmentData('%s'): Error, message without parts. Requesting part key: '%d'", $attname, $part), SYNC_ITEMOPERATIONSSTATUS_INVALIDATT);
         }
 
-        /* BEGIN fmbiete's contribution r1528, ZP-320 */
-        //trying parts
-        $mparts = $message->parts;
-        for ($i = 0; $i < count($mparts); $i++) {
-            $auxpart = $mparts[$i];
-            //recursively add parts
-            if($auxpart->ctype_primary == "multipart" && ($auxpart->ctype_secondary == "mixed" || $auxpart->ctype_secondary == "alternative"  || $auxpart->ctype_secondary == "related")) {
-                foreach($auxpart->parts as $spart)
-                    $mparts[] = $spart;
-            }
-        }
-        /* END fmbiete's contribution r1528, ZP-320 */
+        $mparts = self::getMessageParts($message);
 
         if (!isset($mparts[$part]->body))
             throw new StatusException(sprintf("BackendIMAP->GetAttachmentData('%s'): Error, requested part key can not be found: '%d'", $attname, $part), SYNC_ITEMOPERATIONSSTATUS_INVALIDATT);
@@ -1186,6 +1175,101 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
         return $messages;
     }
 
+    private static function isMultipartContainer($part) {
+        return ($part->ctype_primary ?? '') === 'multipart'
+            && in_array($part->ctype_secondary ?? '', ['mixed', 'alternative', 'related'], true);
+    }
+
+    /**
+     * Keep the same part indexes for Sync and subsequent attachment fetches.
+     */
+    private static function getMessageParts($message) {
+        $parts = $message->parts ?? [];
+        for ($i = 0; $i < count($parts); ++$i) {
+            $part = $parts[$i];
+            if (self::isMultipartContainer($part)) {
+                foreach ($part->parts ?? [] as $child) {
+                    $parts[] = $child;
+                }
+            }
+        }
+        return $parts;
+    }
+
+    /**
+     * Replace embedded copies of existing attachments before applying the body size limit.
+     * Return the Content-IDs by part number without changing the MIME message or file references.
+     */
+    private static function inlineMatchingImages(&$html, $parts) {
+        if (!defined('IMAP_INLINE_MATCHING_IMAGES') || stripos($html, 'data:image/') === false) {
+            return [];
+        }
+        $devices = IMAP_INLINE_MATCHING_IMAGES[strtolower(Request::GetUser())] ?? [];
+        if (!is_array($devices) || !in_array(Request::GetDeviceID(), $devices, true)) {
+            return [];
+        }
+
+        $images = [];
+        $ids = [];
+        foreach ($parts as $index => $part) {
+            if (is_string($part->headers['content-id'] ?? null)) {
+                $ids[trim($part->headers['content-id'], '<>')] = true;
+            }
+            $type = strtolower($part->ctype_secondary ?? '');
+            if (empty($part->body) || !empty($part->hide) || strtolower($part->ctype_primary ?? '') !== 'image'
+                || !in_array($type, ['jpeg', 'png'], true)) {
+                continue;
+            }
+            $images[$type][hash('sha256', $part->body)] ??= $index;
+        }
+        if (!$images) {
+            return [];
+        }
+
+        // Skip quoted attributes (including alt text) on the way to the actual img src.
+        $pattern = <<<'REGEX'
+~(<img(?=\s)(?:[^\s"'<>]++|"[^"]*+"|'[^']*+'|\s++)*?(?<=\s)src\s*=\s*)(["'])data:image/(jpeg|png);base64,([^"']++)\2~i
+REGEX;
+        $inline = [];
+        $result = preg_replace_callback($pattern, function ($match) use ($images, $parts, &$inline, $ids) {
+            $type = strtolower($match[3]);
+            if (!isset($images[$type])) {
+                return $match[0];
+            }
+            $bytes = base64_decode($match[4], true);
+            if ($bytes === false) {
+                return $match[0];
+            }
+            $index = $images[$type][hash('sha256', $bytes)] ?? null;
+            if ($index === null || $parts[$index]->body !== $bytes) {
+                return $match[0];
+            }
+
+            $header = $parts[$index]->headers['content-id'] ?? '';
+            if (!is_string($header)) {
+                return $match[0];
+            }
+            $cid = trim($header, '<>');
+            if ($cid === '') {
+                $cid = 'zpush-' . $index . '@inline.invalid';
+                if (isset($ids[$cid])) {
+                    return $match[0];
+                }
+            }
+            elseif (!preg_match('/^[a-zA-Z0-9._+@-]+$/D', $cid)) {
+                return $match[0];
+            }
+            $inline[$index] = $cid;
+            return $match[1] . $match[2] . 'cid:' . $cid . $match[2];
+        }, $html);
+
+        if ($result === null) {
+            return [];
+        }
+        $html = $result;
+        return $inline;
+    }
+
     /**
      * Returns the actual SyncXXX object type.
      *
@@ -1269,6 +1353,8 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
             ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->GetMessage(): after thinking a bit we will use return type: %d", $bpReturnType));
 
 
+            $mparts = self::getMessageParts($message);
+            $inlineImages = [];
             $output = new SyncMail();
 
             if (Request::GetProtocolVersion() >= 12.0) {
@@ -1283,6 +1369,7 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
                         break;
                     case SYNC_BODYPREFERENCE_HTML:
                         $data = $textBody;
+                        $inlineImages = self::inlineMatchingImages($data, $mparts);
                         break;
                     case SYNC_BODYPREFERENCE_MIME:
                         if ($is_smime) {
@@ -1323,6 +1410,15 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
                     }
                     else {
                         $output->asbody->truncated = 0;
+                    }
+                }
+
+                // Keep the original disposition for images beyond the requested preview.
+                if ($inlineImages && $output->asbody->truncated) {
+                    foreach ($inlineImages as $index => $cid) {
+                        if (strpos($data, 'cid:' . $cid) === false) {
+                            unset($inlineImages[$index]);
+                        }
                     }
                 }
 
@@ -1540,17 +1636,8 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
 
             // Attachments are also needed for MIME messages
             if(isset($message->parts)) {
-                $mparts = $message->parts;
-                for ($i=0; $i < count($mparts); $i++) {
-                    $part = $mparts[$i];
-
-                    //recursively add subparts to later processing
-                    if ((isset($part->ctype_primary) && $part->ctype_primary == "multipart") && (isset($part->ctype_secondary) && ($part->ctype_secondary == "mixed" || $part->ctype_secondary == "alternative"  || $part->ctype_secondary == "related"))) {
-                        if (isset($part->parts)) {
-                            foreach($part->parts as $spart)
-                                $mparts[] = $spart;
-                        }
-                        // Go to the for again
+                foreach ($mparts as $i => $part) {
+                    if (self::isMultipartContainer($part)) {
                         continue;
                     }
 
@@ -1618,6 +1705,11 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
                                 }
                                 else {
                                     $attachment->isinline = 0;
+                                }
+
+                                if (isset($inlineImages[$i])) {
+                                    $attachment->contentid = $inlineImages[$i];
+                                    $attachment->isinline = 1;
                                 }
 
                                 array_push($output->asattachments, $attachment);

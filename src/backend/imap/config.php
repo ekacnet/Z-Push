@@ -235,3 +235,8 @@ define('IMAP_SEARCH_CHARSET', 'UTF-8');
 // Use additional recevied mail header for remote device IP address. Example: 
 // received: from 1.2.3.123 by hostname (Z-Push); Mon, 01 Jan 2024 00:00:00 +1000
 define('IMAP_RECEIVED', false);
+
+// Some clients drop HTML data URIs. Reference byte-identical JPEG/PNG attachments
+// inline for the listed ActiveSync users and devices (lowercase both).
+// Disabled by default. Example:
+// define('IMAP_INLINE_MATCHING_IMAGES', ['alice@example.org' => ['android123']]);

@@ -13,6 +13,7 @@ trap cleanup EXIT
 openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=localhost -addext 'subjectAltName=DNS:localhost' -addext 'basicConstraints=critical,CA:FALSE' \
     -keyout "$tmp/key.pem" -out "$tmp/cert.pem" >/dev/null 2>&1
 sed -e "s/'IMAP_SERVER', 'localhost'/'IMAP_SERVER', 'fixture-imap'/" -e "s/'IMAP_FOLDER_CONFIGURED', false/'IMAP_FOLDER_CONFIGURED', true/" src/backend/imap/config.php > "$tmp/imap.php"
+echo "define('IMAP_INLINE_MATCHING_IMAGES', ['fixture' => ['androidtest']]);" >> "$tmp/imap.php"
 docker network create "$id" >/dev/null
 docker run -d --name "$id-imap" --network "$id" --network-alias fixture-imap poseidon-dovecot-fixture:local >/dev/null
 docker run -d --platform linux/amd64 --name "$id-web" --network "$id" --publish 127.0.0.1::443 \
@@ -51,3 +52,4 @@ docker exec "$id-web" php -v
 docker exec "$id-web" openssl version
 docker exec "$id-web" php -r 'if (extension_loaded("imap")) exit(1); require "/opt/z-push/backend/imap/php-imap2/php-imap2.php"; exit(function_exists("imap_open") ? 0 : 1);'
 docker exec -i "$id-web" php < staging/patch-tests.php
+docker exec -i "$id-web" php < staging/inline-image-test.php
